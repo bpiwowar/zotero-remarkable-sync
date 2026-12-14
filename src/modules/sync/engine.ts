@@ -646,11 +646,13 @@ export async function pullAll(
 
       progress?.(`Pulling annotations: ${rec.visibleName}`, pct);
       log(`pullAll: fetching "${rec.visibleName}" (${rec.docId})`);
-      const { pages, pageTags, content } = await fetchAnnotations(
-        api,
-        rec.docId,
-        entry.hash,
-      );
+      const { pages, unmappedPages, pageTags, content } =
+        await fetchAnnotations(api, rec.docId, entry.hash);
+      if (unmappedPages.length) {
+        log(
+          `pullAll: "${rec.visibleName}" skipped ink on ${unmappedPages.length} page(s) inserted on the device (no PDF page)`,
+        );
+      }
       // Zotero annotations erased on the device go to the Zotero trash.
       const erased = await trashErased(
         rec,

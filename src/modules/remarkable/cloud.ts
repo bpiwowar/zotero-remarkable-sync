@@ -304,6 +304,7 @@ export class Cloud {
   /** Every annotated page of a document, and its page tags. */
   fetchAnnotations(ref: ItemRef): Promise<{
     pages: WasmDocPage[];
+    unmappedPages?: string[];
     pageTags: { pdfPageIndex: number; names: string[] }[];
     content: DocumentContent | null;
   }> {

@@ -333,20 +333,35 @@ export interface RmPageTags {
 
 export interface RmDocAnnotations {
   pages: RmDocPage[];
+  /** uuids of pages with ink but no PDF page (inserted on the tablet) */
+  unmappedPages: string[];
   pageTags: RmPageTags[];
   content: DocumentContent | null;
 }
 
-/** Map each reMarkable page uuid to its 0-based PDF page index. */
+/**
+ * Map each reMarkable page uuid to its 0-based PDF page index. Pages inserted
+ * on the tablet have no PDF page and are left out. The PDF page comes from
+ * `cPages.pages[].redir` when any page has one (recent firmware), else from
+ * `redirectionPageMap` (-1: inserted page), else from the page's position.
+ */
 export function pdfIndexByPageId(
   content: DocumentContent | null,
   pageIds: string[] = orderedPageIds(content),
 ): Map<string, number> {
+  const cpages = content?.cPages?.pages;
+  const redir = cpages?.some((p) => p.redir !== undefined)
+    ? new Map(cpages.map((p) => [p.id, p.redir?.value]))
+    : undefined;
   const redirect = content?.redirectionPageMap;
   const indexOf = new Map<string, number>();
   pageIds.forEach((id, i) => {
-    const mapped = redirect?.[i];
-    indexOf.set(id, typeof mapped === "number" && mapped >= 0 ? mapped : i);
+    const mapped = redir
+      ? redir.get(id)
+      : redirect && i < redirect.length
+        ? redirect[i]
+        : i;
+    if (typeof mapped === "number" && mapped >= 0) indexOf.set(id, mapped);
   });
   return indexOf;
 }
@@ -379,6 +394,7 @@ export async function fetchAnnotations(
       pageUuid,
       page: fromWasmPage(page),
     })),
+    unmappedPages: r.unmappedPages ?? [],
     pageTags: r.pageTags,
     content: r.content,
   };

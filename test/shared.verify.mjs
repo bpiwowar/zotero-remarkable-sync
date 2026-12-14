@@ -213,3 +213,44 @@ assert.deepEqual(groupStrokes([pen(100, 100), null, pen(104, 100)], 12), [
 // Gap 0: grouping off.
 assert.deepEqual(groupStrokes([pen(100, 100), pen(101, 100)], 0), [[0], [1]]);
 console.log("✓ stroke grouping");
+
+// --- reMarkable pages -> PDF pages ----------------------------------------
+const { pdfIndexByPageId } = await import(
+  join(root, ".scaffold/annotations.mjs")
+);
+const cpage = (id, redir) => ({
+  id,
+  idx: { timestamp: "1:1", value: id },
+  ...(redir === undefined ? {} : { redir: { timestamp: "1:2", value: redir } }),
+});
+// Blank pages inserted on the tablet (no redir) have no PDF page, and the
+// pages after them keep theirs; a stale redirectionPageMap is ignored.
+assert.deepEqual(
+  [
+    ...pdfIndexByPageId({
+      cPages: {
+        pages: [cpage("a", 0), cpage("x"), cpage("b", 1), cpage("c", 2)],
+      },
+      redirectionPageMap: [0, 1, 2, 3],
+    }),
+  ],
+  [
+    ["a", 0],
+    ["b", 1],
+    ["c", 2],
+  ],
+);
+// Older firmware: -1 in redirectionPageMap marks an inserted page.
+assert.deepEqual(
+  [
+    ...pdfIndexByPageId({
+      pages: ["a", "x", "b"],
+      redirectionPageMap: [0, -1, 1],
+    }),
+  ],
+  [
+    ["a", 0],
+    ["b", 1],
+  ],
+);
+console.log("✓ PDF page of each reMarkable page");
