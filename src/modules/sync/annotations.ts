@@ -727,3 +727,30 @@ export async function applyAnnotations(
     sources,
   };
 }
+
+/**
+ * `deletedSigs` plus the signatures of pulled annotations (`annotationKeys`)
+ * the user has deleted in Zotero since the last pull, so the pull does not
+ * re-create them. Page-tag notes are excluded: deleting one removes the tags
+ * on the device.
+ */
+export function zoteroDeletions(
+  state: {
+    annotationKeys?: string[];
+    annotationSigs?: Record<string, string>;
+    deletedSigs?: string[];
+  },
+  libraryID: number,
+): string[] {
+  const out = new Set(state.deletedSigs ?? []);
+  for (const key of state.annotationKeys ?? []) {
+    const sig = state.annotationSigs?.[key];
+    if (!sig || sig.startsWith("note|")) continue;
+    const item = Zotero.Items.getByLibraryAndKey(libraryID, key);
+    if (!item || (item as Zotero.Item).deleted) {
+      log(`pullAll: annotation ${key} deleted in Zotero, won't re-pull it`);
+      out.add(sig);
+    }
+  }
+  return [...out];
+}

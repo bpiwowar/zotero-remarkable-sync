@@ -333,8 +333,8 @@ export interface RmPageTags {
 
 export interface RmDocAnnotations {
   pages: RmDocPage[];
-  /** uuids of pages with ink but no PDF page (inserted on the tablet) */
-  unmappedPages: string[];
+  /** pages with ink but no PDF page (inserted on the tablet), in order */
+  unmappedPages: { pageUuid: string; page: RmPage }[];
   pageTags: RmPageTags[];
   content: DocumentContent | null;
 }
@@ -367,7 +367,7 @@ export function pdfIndexByPageId(
 }
 
 /** Ordered list of page UUIDs for a document. */
-function orderedPageIds(content: DocumentContent | null): string[] {
+export function orderedPageIds(content: DocumentContent | null): string[] {
   if (!content) return [];
   if (Array.isArray(content.pages) && content.pages.length) {
     return content.pages;
@@ -394,7 +394,10 @@ export async function fetchAnnotations(
       pageUuid,
       page: fromWasmPage(page),
     })),
-    unmappedPages: r.unmappedPages ?? [],
+    unmappedPages: (r.unmappedPages ?? []).map(({ pageUuid, page }) => ({
+      pageUuid,
+      page: fromWasmPage(page),
+    })),
     pageTags: r.pageTags,
     content: r.content,
   };

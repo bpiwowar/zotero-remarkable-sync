@@ -18,6 +18,7 @@ declare namespace _ZoteroTypes {
       "deleteOnUnsync": boolean;
       "groupStrokes": boolean;
       "groupStrokesGap": number;
+      "insertedPages": boolean;
     };
   }
 }

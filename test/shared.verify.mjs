@@ -254,3 +254,43 @@ assert.deepEqual(
   ],
 );
 console.log("✓ PDF page of each reMarkable page");
+
+// --- companion PDF for pages inserted on the tablet ------------------------
+const { blankPdf, insertedPageSizes } = await import(
+  join(root, ".scaffold/inserted.mjs")
+);
+const { readPdfPageSizes } = await import(
+  join(root, ".scaffold/annotations.mjs")
+);
+const blankSizes = [
+  { width: 612, height: 792 },
+  { width: 595.276, height: 841.89 },
+];
+assert.deepEqual(
+  readPdfPageSizes(blankPdf(blankSizes)).map((s) => [s.width, s.height]),
+  [
+    [612, 792],
+    [595.276, 841.89],
+  ],
+);
+// Each inserted page is sized like the PDF page before it (the first one
+// when inserted before any).
+assert.deepEqual(
+  insertedPageSizes(
+    {
+      cPages: {
+        pages: [cpage("x0"), cpage("a", 0), cpage("x1"), cpage("b", 1)],
+      },
+    },
+    ["x0", "x1"],
+    [
+      { width: 100, height: 200, x0: 5, y0: 5 },
+      { width: 300, height: 400 },
+    ],
+  ),
+  [
+    { width: 100, height: 200 },
+    { width: 100, height: 200 },
+  ],
+);
+console.log("✓ inserted pages PDF");

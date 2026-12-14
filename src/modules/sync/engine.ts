@@ -22,7 +22,8 @@ import type { RemarkableApi } from "../remarkable/cloud";
 import type { ItemRef } from "rmapi-js";
 import type { RmDocPage } from "../remarkable/annotations";
 import { keyedAuthors } from "../remarkable/zkey";
-import { applyAnnotations, existingSig } from "./annotations";
+import { applyAnnotations, existingSig, zoteroDeletions } from "./annotations";
+import { clearInserted, syncInsertedPages } from "./inserted";
 
 const IO = globalThis as any;
 
@@ -455,25 +456,6 @@ export interface PullSummary {
 }
 
 /**
- * `rec.deletedSigs` plus the signatures of pulled annotations the user has
- * deleted in Zotero since the last pull, so the pull does not re-create them.
- * Page-tag notes are excluded: deleting one removes the tags on the device.
- */
-function withZoteroDeletions(rec: SyncRecord, libraryID: number): string[] {
-  const out = new Set(rec.deletedSigs ?? []);
-  for (const key of rec.annotationKeys ?? []) {
-    const sig = rec.annotationSigs?.[key];
-    if (!sig || sig.startsWith("note|")) continue;
-    const item = Zotero.Items.getByLibraryAndKey(libraryID, key);
-    if (!item || (item as Zotero.Item).deleted) {
-      log(`pullAll: annotation ${key} deleted in Zotero, won't re-pull it`);
-      out.add(sig);
-    }
-  }
-  return [...out];
-}
-
-/**
  * Drop the device items written for Zotero annotations under their own author
  * (zkey.ts): they mirror Zotero annotations, so the pull must not import them,
  * whichever computer pushed them.
@@ -609,6 +591,7 @@ export async function pullAll(
     (k) => !opts.onlyKeys || opts.onlyKeys.has(k),
   );
   log(`pullAll: start (${keys.length} synced record(s))`);
+  const wantInserted = getPref("insertedPages") === true;
   if (keys.length === 0) return summary;
 
   const api = await client.getApi();
@@ -637,7 +620,12 @@ export async function pullAll(
         done++;
         continue;
       }
-      if (!opts.force && entry.hash === rec.lastPulledVersion) {
+      // With the inserted-pages option, also pull a document whose inserted
+      // pages were not mirrored at this version (option just turned on, or
+      // pulled by a computer without it).
+      const insertedDone =
+        !wantInserted || rec.inserted?.version === entry.hash;
+      if (!opts.force && entry.hash === rec.lastPulledVersion && insertedDone) {
         log(`pullAll: "${rec.visibleName}" unchanged since last pull`);
         ok.push(attKey);
         done++;
@@ -648,7 +636,7 @@ export async function pullAll(
       log(`pullAll: fetching "${rec.visibleName}" (${rec.docId})`);
       const { pages, unmappedPages, pageTags, content } =
         await fetchAnnotations(api, rec.docId, entry.hash);
-      if (unmappedPages.length) {
+      if (unmappedPages.length && !wantInserted) {
         log(
           `pullAll: "${rec.visibleName}" skipped ink on ${unmappedPages.length} page(s) inserted on the device (no PDF page)`,
         );
@@ -668,7 +656,7 @@ export async function pullAll(
         : new Uint8Array();
       const sizes = readPdfPageSizes(bytes);
 
-      const deletedSigs = withZoteroDeletions(rec, libraryID);
+      const deletedSigs = zoteroDeletions(rec, libraryID);
       const result = await applyAnnotations(
         att as Zotero.Item,
         withoutZoteroItems(pages),
@@ -678,6 +666,17 @@ export async function pullAll(
         pageTags,
         { groupGap: strokeGroupGap() },
       );
+      const inserted = wantInserted
+        ? await syncInsertedPages(
+            att as Zotero.Item,
+            rec.inserted,
+            entry.hash,
+            unmappedPages,
+            content,
+            sizes,
+            strokeGroupGap(),
+          )
+        : null;
 
       const updated: SyncRecord = {
         ...erased.rec,
@@ -690,12 +689,14 @@ export async function pullAll(
         pageTags: Object.fromEntries(
           pageTags.map((t) => [String(t.pdfPageIndex), t.names]),
         ),
+        inserted: inserted?.state ?? rec.inserted,
       };
       await setRecord(attKey, updated);
       summary.updated++;
       ok.push(attKey);
-      summary.annotations += result.added;
-      summary.removed += result.removed + erased.trashed;
+      summary.annotations += result.added + (inserted?.added ?? 0);
+      summary.removed +=
+        result.removed + erased.trashed + (inserted?.removed ?? 0);
       log(
         `pullAll: "${rec.visibleName}" -> +${result.added} -${result.removed} ~${result.updated} annotation(s)`,
       );
@@ -733,8 +734,10 @@ export async function clearPulledAnnotations(): Promise<number> {
         }
       }
     }
+    removed += await clearInserted(libraryID, rec.inserted);
     await setRecord(attKey, {
       ...rec,
+      inserted: rec.inserted && { key: rec.inserted.key },
       annotationKeys: [],
       pushedKeys: [],
       pushedItems: [],
@@ -759,6 +762,11 @@ export async function resetPullState(attKeys: string[]): Promise<void> {
       ...rec,
       lastPulledVersion: undefined,
       deletedSigs: [],
+      inserted: rec.inserted && {
+        ...rec.inserted,
+        version: undefined,
+        deletedSigs: [],
+      },
     });
   }
 }

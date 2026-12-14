@@ -57,6 +57,8 @@ export type FluentMessageId =
   | 'pref-sync-folder'
   | 'pref-sync-group-strokes'
   | 'pref-sync-group-strokes-help'
+  | 'pref-sync-inserted-pages'
+  | 'pref-sync-inserted-pages-help'
   | 'pref-sync-tag'
   | 'pref-sync-title'
   | 'pull-done'

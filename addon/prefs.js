@@ -22,3 +22,6 @@ pref("deleteOnUnsync", true);
 pref("groupStrokes", true);
 // How close (PDF points) a stroke must be to a stroke of the group to join it.
 pref("groupStrokesGap", 12);
+// Pull the ink of pages inserted on the tablet (no PDF page behind them) into
+// a separate PDF attached to the same item; off: that ink is skipped.
+pref("insertedPages", false);

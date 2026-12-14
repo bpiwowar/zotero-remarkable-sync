@@ -13,6 +13,9 @@ pref-sync-folder = reMarkable folder
 pref-sync-group-strokes =
     .label = Group nearby pen strokes
 pref-sync-group-strokes-help = Pen strokes drawn one after the other close to each other (a word, a note, a small drawing) become one ink annotation in Zotero.
+pref-sync-inserted-pages =
+    .label = Pull pages inserted on the reMarkable into a separate PDF
+pref-sync-inserted-pages-help = Pages added on the tablet have no page in the original PDF. When checked, their ink goes to a "reMarkable inserted pages" PDF attached to the same item (one page per inserted page, in tablet order); otherwise it is skipped.
 pref-sync-delete-on-unsync =
     .label = Delete from reMarkable when removed from sync
 

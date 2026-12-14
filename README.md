@@ -125,6 +125,13 @@ a tagged note on the page. Highlights and ink made in Zotero
 are pushed to the device, and page tags removed in Zotero are removed there. Your
 own Zotero annotations, comments and tags are never overwritten by a pull.
 
+Pages inserted on the tablet have no page in the PDF: their ink is skipped,
+unless _Pull pages inserted on the reMarkable into a separate PDF_ is checked in
+the preferences (off by default). Then it goes to a "reMarkable inserted pages"
+PDF attached to the same item, one blank page per inserted page with ink (in
+tablet order, sized like the PDF page before it), as Zotero ink annotations.
+That PDF is pull-only: changes to it are not sent to the tablet.
+
 See [How sync works](#how-sync-works) for the details: phases, modes, conflict
 handling and known limits.
 

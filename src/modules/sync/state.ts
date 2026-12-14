@@ -52,6 +52,23 @@ export interface SyncRecord {
   /** linked to a document found on the device by its PDF hash, with no
    *  shared record: the annotation push waits for the first pull */
   adopted?: boolean;
+  /** the companion PDF holding the ink of pages inserted on the tablet
+   *  (`insertedPages` option) */
+  inserted?: InsertedPagesState;
+}
+
+/** Pull state of the companion PDF for pages inserted on the tablet. */
+export interface InsertedPagesState {
+  /** Zotero key of the companion attachment, if any */
+  key?: string;
+  /** reMarkable document hash last mirrored to it */
+  version?: string;
+  /** its page sizes ([[w, h], …] as JSON): rewritten when they change */
+  layout?: string;
+  /** as in SyncRecord, for the annotations pulled onto the companion */
+  annotationKeys?: string[];
+  annotationSigs?: Record<string, string>;
+  deletedSigs?: string[];
 }
 
 export interface PulledSource {
