@@ -664,7 +664,7 @@ export async function pullAll(
         rec.annotationKeys ?? [],
         deletedSigs,
         pageTags,
-        { groupGap: strokeGroupGap() },
+        { groupGap: strokeGroupGap(), sources: rec.annotationSources },
       );
       const inserted = wantInserted
         ? await syncInsertedPages(

@@ -294,3 +294,52 @@ assert.deepEqual(
   ],
 );
 console.log("✓ inserted pages PDF");
+
+// --- ink merged in Zotero from pulled fragments (#15) -----------------------
+const { matchMergedInk } = await import(join(root, ".scaffold/merge.mjs"));
+const cand = (id, x, color = "#000000") => ({
+  id,
+  path: [x, 10, x + 1.234567, 12],
+  color,
+});
+const pool = [cand("1,5", 10), cand("1,6", 20), cand("1,7", 30, "#ff2020")];
+// Every path is a candidate's, with coordinates rounded on the way.
+assert.deepEqual(
+  matchMergedInk(
+    [
+      [20, 10, 21.235, 12],
+      [10, 10, 11.235, 12],
+    ],
+    "#000000",
+    pool,
+  ),
+  ["1,6", "1,5"],
+);
+// A path drawn in Zotero, or moved, is not.
+assert.equal(
+  matchMergedInk(
+    [
+      [10, 10, 11.234567, 12],
+      [50, 50, 60, 60],
+    ],
+    "#000000",
+    pool,
+  ),
+  null,
+);
+assert.equal(
+  matchMergedInk([[10.5, 10, 11.734567, 12]], "#000000", pool),
+  null,
+);
+// Another colour is not the same ink.
+assert.equal(matchMergedInk([[30, 10, 31.234567, 12]], "#000000", pool), null);
+assert.deepEqual(matchMergedInk([[30, 10, 31.234567, 12]], "#FF2020", pool), [
+  "1,7",
+]);
+// One stroke per path: a duplicated path does not match twice.
+assert.equal(
+  matchMergedInk([pool[0].path, pool[0].path], "#000000", pool),
+  null,
+);
+assert.equal(matchMergedInk([], "#000000", pool), null);
+console.log("✓ merged ink");

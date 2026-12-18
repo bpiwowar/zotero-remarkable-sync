@@ -76,6 +76,10 @@ export interface PulledSource {
   page: string;
   /** scene item ids ([part1, part2] each) */
   ids: [number, number][];
+  /** a Zotero annotation that took over these strokes (pulled fragments
+   *  merged in Zotero, see merge.ts): the pull keeps it by its strokes
+   *  instead of grouping them again */
+  merged?: boolean;
 }
 
 export interface PushedItem {

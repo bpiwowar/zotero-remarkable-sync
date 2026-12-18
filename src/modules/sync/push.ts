@@ -25,9 +25,10 @@ import {
   splitStructure,
   blankStructure,
 } from "../remarkable/annotations";
-import { zoteroToRm } from "../remarkable/colors";
+import { zoteroToRm, rmToZoteroHex } from "../remarkable/colors";
 import {
   readPdfPageSizes,
+  strokeToPath,
   pageSizeAt,
   pdfRectToRm,
   pdfPathToRm,
@@ -37,9 +38,11 @@ import {
 import {
   allRecords,
   setRecord,
+  type PulledSource,
   type PushedItem,
   type SyncRecord,
 } from "./state";
+import { matchMergedInk, type CandidateStroke } from "./merge";
 import { existingSig, pushFingerprint } from "./annotations";
 import { keyToUuid, keyedAuthors, MAX_AUTHOR } from "../remarkable/zkey";
 import {
@@ -200,6 +203,50 @@ function deletedPulled(
     for (const [p1, p2] of src.ids) ids.push(`${p1},${p2}`);
   }
   return { keys, byPage };
+}
+
+/**
+ * Never-pushed ink annotations on a page made of device strokes of deleted
+ * pulled annotations (`deleted`, "part1,part2" ids): fragments merged in
+ * Zotero. Returns the strokes each one takes over, by annotation key.
+ */
+function mergedInk(
+  candidates: Zotero.Item[],
+  strokes: RmStroke[],
+  deleted: string[],
+  size: PdfPageSize,
+): Map<string, [number, number][]> {
+  const out = new Map<string, [number, number][]>();
+  const gone = new Set(deleted);
+  let pool: CandidateStroke[] = [];
+  for (const st of strokes) {
+    const id = st.ids?.[0];
+    if (!id || st.isHighlighter || !gone.has(`${id.part1},${id.part2}`))
+      continue;
+    pool.push({
+      id: `${id.part1},${id.part2}`,
+      path: strokeToPath(st.points, size),
+      color: rmToZoteroHex(st.colorIndex, st.rgba),
+    });
+  }
+  for (const a of candidates) {
+    if (pool.length === 0) break;
+    let paths: number[][];
+    try {
+      paths = JSON.parse(a.annotationPosition).paths ?? [];
+    } catch {
+      continue;
+    }
+    const ids = matchMergedInk(paths, a.annotationColor || "", pool);
+    if (!ids) continue;
+    const taken = new Set(ids);
+    pool = pool.filter((c) => !taken.has(c.id));
+    out.set(
+      a.key,
+      ids.map((i) => i.split(",").map(Number) as [number, number]),
+    );
+  }
+  return out;
 }
 
 interface Template {
@@ -451,16 +498,52 @@ export async function pushAnnotations(
       const pageRm = new Map<string, Uint8Array>();
       const newTracked: PushedItem[] = [];
       const rewritten = new Set<string>();
+      // Ink merged in Zotero from deleted pulled annotations, adopted as
+      // pulled (merge.ts), and the pages whose deletions it all covers.
+      const adopted = new Map<string, PulledSource>();
+      const settled = new Set<string>();
+      const trackedKeys = new Set(tracked.map((t) => t.key));
       let writtenItems = 0;
 
       for (const pageUuid of pageUuids) {
-        const managedItems = managedByPage.get(pageUuid) ?? [];
+        let managedItems = managedByPage.get(pageUuid) ?? [];
         const here = trackedByPage.get(pageUuid) ?? {
           ids: [],
           keys: new Set<string>(),
           revs: new Map<string, string>(),
           legacy: false,
         };
+        let deletedHere = unpulled.byPage.get(pageUuid) ?? [];
+        const found = findRef(pageUuid);
+        const size = pageSizeAt(sizes, found ? found.pdfIdx : 0);
+        let existing: Uint8Array | undefined;
+        let parsed: ReturnType<typeof parseRmPage> | undefined;
+
+        // Pulled fragments deleted in Zotero and merged into a new ink
+        // annotation: keep their strokes on the device for it, don't push it.
+        const fresh = managedItems.filter(
+          (a) => a.annotationType === "ink" && !trackedKeys.has(a.key),
+        );
+        if (deletedHere.length && fresh.length && found?.ref.rmEntry) {
+          existing = await api.raw.getHash(found.ref.rmEntry);
+          parsed = parseRmPage(existing);
+          const took = mergedInk(fresh, parsed.strokes, deletedHere, size);
+          if (took.size) {
+            const kept = new Set<string>();
+            for (const [key, ids] of took) {
+              adopted.set(key, { page: pageUuid, ids, merged: true });
+              for (const [p1, p2] of ids) kept.add(`${p1},${p2}`);
+            }
+            managedItems = managedItems.filter((a) => !took.has(a.key));
+            deletedHere = deletedHere.filter((id) => !kept.has(id));
+            if (deletedHere.length === 0) settled.add(pageUuid);
+            log(
+              `push: "${rec.visibleName}" ${took.size} ink annotation(s) ` +
+                `merged in Zotero keep their device strokes`,
+            );
+          }
+        }
+
         const managedKeys = new Set(managedItems.map((a) => a.key));
         // Skip pages whose managed set is unchanged — same annotations, none
         // edited since pushed (avoids re-uploads/churn).
@@ -471,12 +554,9 @@ export async function pushAnnotations(
             const was = here.revs.get(a.key);
             return !was || pushFingerprint(a) === was;
           });
-        const deletedHere = unpulled.byPage.get(pageUuid) ?? [];
         if (!opts.force && sameSet && !here.legacy && deletedHere.length === 0)
           continue;
 
-        const found = findRef(pageUuid);
-        const size = pageSizeAt(sizes, found ? found.pdfIdx : 0);
         const strokes: RmStroke[] = [];
         const highlights: RmHighlight[] = [];
         const hlOwners: string[] = [];
@@ -498,8 +578,8 @@ export async function pushAnnotations(
         let ids: CrdtId[];
         let keyed: Set<string>;
         if (found?.ref.rmEntry) {
-          const existing = await api.raw.getHash(found.ref.rmEntry);
-          const parsed = parseRmPage(existing);
+          existing ??= await api.raw.getHash(found.ref.rmEntry);
+          parsed ??= parseRmPage(existing);
           if (!parsed.layerId) continue;
           // Annotations erased on the device since our last write (all their
           // items gone from this page): trash them in Zotero rather than
@@ -643,33 +723,72 @@ export async function pushAnnotations(
       // Preserve tracking for pages we didn't rewrite.
       for (const t of tracked) if (!rewritten.has(t.page)) newTracked.push(t);
 
-      if (pageRm.size > 0) {
-        log(`push: "${rec.visibleName}" -> ${pageRm.size} page(s) rewritten`);
-        ref = await client.putPages(api, ref, pageRm);
+      if (pageRm.size > 0 || adopted.size > 0) {
+        if (pageRm.size > 0) {
+          log(`push: "${rec.visibleName}" -> ${pageRm.size} page(s) rewritten`);
+          ref = await client.putPages(api, ref, pageRm);
+        }
         // Pulled annotations deleted on rewritten pages are gone from the
-        // device too: stop tracking them.
+        // device too, and those merged into another annotation now belong to
+        // it: stop tracking them.
         const gone = new Set(
-          unpulled.keys.filter((k) =>
-            rewritten.has(rec.annotationSources![k].page),
+          unpulled.keys.filter((k) => {
+            const page = rec.annotationSources![k].page;
+            return rewritten.has(page) || settled.has(page);
+          }),
+        );
+        // Fragments whose strokes a merged annotation took over are not
+        // erased, and must not be pulled again (should it lose them).
+        const mergedStrokes = new Set(
+          [...adopted.values()].flatMap((s) =>
+            s.ids.map(([a, c]) => `${a},${c}`),
           ),
         );
-        if (gone.size) {
+        const isMerged = (k: string) =>
+          rec.annotationSources![k].ids.some(([a, c]) =>
+            mergedStrokes.has(`${a},${c}`),
+          );
+        const erased = [...gone].filter((k) => !isMerged(k)).length;
+        if (erased) {
           log(
-            `push: "${rec.visibleName}" removed ${gone.size} annotation(s) ` +
+            `push: "${rec.visibleName}" removed ${erased} annotation(s) ` +
               `deleted in Zotero from the device`,
           );
         }
+        const mergedSigs = [...gone]
+          .filter(isMerged)
+          .map((k) => rec.annotationSigs?.[k])
+          .filter((s): s is string => !!s);
         const drop = <T>(m: Record<string, T> | undefined) =>
           m &&
           Object.fromEntries(Object.entries(m).filter(([k]) => !gone.has(k)));
+        const adoptedItems = [...adopted.keys()].map(
+          (k) => [k, Zotero.Items.getByLibraryAndKey(libraryID, k)] as const,
+        );
         await setRecord(attKey, {
           ...rec,
-          annotationKeys: rec.annotationKeys?.filter((k) => !gone.has(k)),
-          annotationSigs: drop(rec.annotationSigs),
-          annotationSources: drop(rec.annotationSources),
+          annotationKeys: [
+            ...(rec.annotationKeys ?? []).filter((k) => !gone.has(k)),
+            ...adopted.keys(),
+          ],
+          annotationSigs: {
+            ...drop(rec.annotationSigs),
+            ...Object.fromEntries(
+              adoptedItems
+                .map(([k, a]) => [k, a && existingSig(a as Zotero.Item)])
+                .filter(([, s]) => !!s),
+            ),
+          },
+          annotationSources: {
+            ...drop(rec.annotationSources),
+            ...Object.fromEntries(adopted),
+          },
+          deletedSigs: [
+            ...new Set([...(rec.deletedSigs ?? []), ...mergedSigs]),
+          ],
           pushedItems: newTracked,
           pushedKeys: newTracked.map((p) => p.key),
-          pushedVersion: ref.hash,
+          pushedVersion: pageRm.size > 0 ? ref.hash : rec.pushedVersion,
         });
         summary.pushed += writtenItems;
       }

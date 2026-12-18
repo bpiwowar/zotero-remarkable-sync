@@ -534,11 +534,18 @@ function buildStrokes(
   strokes: RmStroke[],
   size: PdfPageSize,
   groupGap: number,
+  claimed: Set<string> = new Set(),
 ): { pending: Pending | null; ids?: RmStroke["ids"] }[] {
   const out: { pending: Pending | null; ids?: RmStroke["ids"] }[] = [];
   // Pen strokes in drawing order; null for any other stroke (ends a group).
   const pens: (PenStroke | null)[] = [];
   for (const st of strokes) {
+    // A stroke a merged annotation took over (merge.ts) is not built again.
+    const id = st.ids?.[0];
+    if (id && claimed.has(`${id.part1},${id.part2}`)) {
+      pens.push(null);
+      continue;
+    }
     const other = st.isHighlighter
       ? buildHighlighterStroke(pageIndex, st, size)
       : buildShape(pageIndex, st, size);
@@ -602,9 +609,29 @@ export async function applyAnnotations(
   opts: {
     /** group nearby pen strokes within this many PDF points (0: never) */
     groupGap?: number;
+    /** device items each `ourKeys` entry was built from at the last sync */
+    sources?: Record<string, PulledSource>;
   } = {},
 ): Promise<ApplyResult> {
   const suppressed = new Set(deletedSigs);
+  const ourSet = new Set(ourKeys);
+  const sources: Record<string, PulledSource> = {};
+
+  // Ink merged in Zotero from pulled fragments (merge.ts) owns its strokes:
+  // they are not grouped again, and the annotation stays while they do.
+  const merged = new Map<string, Zotero.Item>();
+  const claims = new Map<string, Map<string, string>>(); // page -> id -> key
+  for (const a of attachment.getAnnotations()) {
+    const src = opts.sources?.[a.key];
+    if (!src?.merged || !ourSet.has(a.key) || a.annotationType !== "ink")
+      continue;
+    merged.set(a.key, a);
+    const page =
+      claims.get(src.page) ?? claims.set(src.page, new Map()).get(src.page)!;
+    for (const [p1, p2] of src.ids) page.set(`${p1},${p2}`, a.key);
+  }
+  const claimedStrokes = new Map<string, RmStroke[]>(); // key -> on device
+  const claimedPage = new Map<string, number>(); // key -> PDF page index
   // Build the device's current set: pendings to create + their signatures.
   const pendings: Pending[] = [];
   const incoming = new Set<string>();
@@ -619,6 +646,16 @@ export async function applyAnnotations(
   }
   for (const { pdfPageIndex, pageUuid, page } of docPages) {
     const size = pageSizeAt(sizes, pdfPageIndex);
+    const claimed = claims.get(pageUuid) ?? new Map<string, string>();
+    for (const st of page.strokes) {
+      const id = st.ids?.[0];
+      const key = id && claimed.get(`${id.part1},${id.part2}`);
+      if (!key) continue;
+      (claimedStrokes.get(key) ?? claimedStrokes.set(key, []).get(key)!).push(
+        st,
+      );
+      claimedPage.set(key, pdfPageIndex);
+    }
     const withSource = (p: Pending | null, ids?: RmHighlight["ids"]) => {
       if (p) p.source = sourceOf(pageUuid, ids);
       return p;
@@ -627,9 +664,13 @@ export async function applyAnnotations(
       ...mergeHighlights(page.highlights).map((hl) =>
         withSource(buildHighlight(pdfPageIndex, hl, size), hl.ids),
       ),
-      ...buildStrokes(pdfPageIndex, page.strokes, size, opts.groupGap ?? 0).map(
-        ({ pending, ids }) => withSource(pending, ids),
-      ),
+      ...buildStrokes(
+        pdfPageIndex,
+        page.strokes,
+        size,
+        opts.groupGap ?? 0,
+        new Set(claimed.keys()),
+      ).map(({ pending, ids }) => withSource(pending, ids)),
     ];
     for (const p of built) {
       if (p) {
@@ -639,9 +680,7 @@ export async function applyAnnotations(
     }
   }
 
-  const ourSet = new Set(ourKeys);
   const bySig = new Map(pendings.map((p) => [p.signature, p]));
-  const sources: Record<string, PulledSource> = {};
   const track = (key: string, p: Pending | undefined) => {
     if (p?.source) sources[key] = p.source;
   };
@@ -649,9 +688,59 @@ export async function applyAnnotations(
   const keptKeys: string[] = [];
   const edited: Zotero.Item[] = [];
   let removed = 0;
+  let updated = 0;
+
+  // Merged ink whose strokes are still on the device: kept as is, or, if some
+  // were erased there, redrawn from those left (same key, colour and width).
+  const keptMerged = new Set<string>();
+  for (const [key, a] of merged) {
+    const strokes = claimedStrokes.get(key) ?? [];
+    const pageIndex = claimedPage.get(key);
+    const was = opts.sources![key];
+    if (strokes.length === 0 || pageIndex === undefined) continue;
+    const ids = strokes.map((st) => st.ids![0]);
+    const source = { ...sourceOf(was.page, ids)!, merged: true };
+    if (ids.length === was.ids.length) {
+      keptMerged.add(key);
+      keptKeys.push(key);
+      sources[key] = source;
+      const s = existingSig(a);
+      if (s) present.add(s);
+      continue;
+    }
+    const size = pageSizeAt(sizes, pageIndex);
+    const pens = strokes
+      .map((st) => penStroke(st, size))
+      .filter((p): p is PenStroke => !!p);
+    if (pens.length === 0) continue;
+    const p = buildInk(pageIndex, pens, size);
+    let width: number | undefined;
+    try {
+      width = JSON.parse(a.annotationPosition).width;
+    } catch {
+      /* keep the device width */
+    }
+    const json = {
+      ...p.json,
+      color: a.annotationColor || p.json.color,
+      position: {
+        ...(p.json.position as object),
+        ...(width ? { width } : {}),
+      },
+      ...mergedEdits(a, p),
+    };
+    if (await save(attachment, json, key)) {
+      keptMerged.add(key);
+      keptKeys.push(key);
+      sources[key] = source;
+      present.add(p.signature);
+      updated++;
+    }
+  }
 
   // Pass over existing annotations: delete ours that vanished; index the rest.
   for (const a of attachment.getAnnotations()) {
+    if (keptMerged.has(a.key)) continue;
     const s = existingSig(a);
     if (ourSet.has(a.key)) {
       if (s && incoming.has(s)) {
@@ -683,7 +772,6 @@ export async function applyAnnotations(
     if (present.has(p.signature) || suppressed.has(p.signature))
       consumed.add(p);
   }
-  let updated = 0;
   let newImages = false;
   for (const a of edited) {
     const p = findReplacement(a, pendings, consumed);
